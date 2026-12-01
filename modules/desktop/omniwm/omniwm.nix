@@ -11,7 +11,7 @@
   # (OmniWM selected a native-fullscreen placeholder), it focuses the
   # workspace's native-fullscreen window, so macOS moves to its Space (OmniWM
   # issue #1066). `focusedWindowId` and the `--focused` selector only see a
-  # managed window holding focus. Needs `ipcEnabled = true` in settings.toml.
+  # managed window holding focus. Needs `ipcEnabled = true` in settings.luau.
   omniwmctl = "/opt/homebrew/bin/omniwmctl";
   focusNativeFullscreen = pkgs.writeShellApplication {
     name = "omniwm-focus-native-fullscreen";
@@ -31,12 +31,14 @@
   };
 in {
   # OmniWM - Tiling Window Manager for macOS
-  # Installed via homebrew (official cask "omniwm") in the nix-darwin configuration.
+  # Installed via homebrew in the nix-darwin configuration, from the official
+  # cask "omniwm@canary": a signed daily build of OmniWM's main branch. This
+  # module targets that canary until a stable release reads Luau settings
+  # (settings.luau); move the host back to the stable "omniwm" cask then.
   #
-  # OmniWM owns settings.toml: it reads it on launch and *rewrites it atomically*
-  # (write-temp then rename) on GUI changes and on schema migration between
-  # releases. The repo is still the source of truth — see the activation block
-  # below for the exact semantics.
+  # OmniWM reloads settings.luau when it changes and edits it in place from its
+  # Settings window. The repo is still the source of truth — see the activation
+  # block below for the exact semantics.
 
   options.omniwm.autostart = lib.mkOption {
     type = lib.types.listOf lib.types.str;
@@ -48,7 +50,7 @@ in {
 
       Defaults to Mail. To disable, set `omniwm.autostart = [];`; to change it,
       assign your own list. Which *workspace* an app lands on is separate and
-      declared in settings.toml via an OmniWM appRule (`assignToWorkspace =
+      declared in settings.luau via an OmniWM appRule (`assignToWorkspace =
       "<name>"`) — see the `com.apple.mail` rule (workspace "4"). Pair an entry
       here with a matching appRule to get "open at boot, on that workspace".
     '';
@@ -56,25 +58,29 @@ in {
 
   # macOS only: on another platform the module defines its option and nothing else.
   config = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
-    # settings.toml is installed as a *writable copy*, NOT a nix-store symlink.
+    # settings.luau is installed as a *writable copy*, NOT a nix-store symlink:
+    # OmniWM's Settings window writes through a symlink and cannot save into
+    # the read-only store.
     #
     # Semantics — the repo still wins on every switch: each activation
-    # overwrites ~/.config/omniwm/settings.toml with the version from this
-    # repo. What OmniWM writes in between (GUI edits, schema migrations)
-    # persists only until the next switch, then gets reverted.
+    # overwrites ~/.config/omniwm/settings.luau with the version from this
+    # repo. What OmniWM writes in between (Settings window edits) persists only
+    # until the next switch, then gets reverted.
     #
-    # => To make a lasting change: let OmniWM write it, then copy the result
-    #    back into ./settings.toml and re-apply. After an OmniWM release with a
-    #    schema bump, re-sync the migrated file the same way — it survives on
-    #    disk now, so nothing breaks while you get to it.
+    # => To make a lasting change: edit ./settings.luau, or change it in the
+    #    Settings window and copy ~/.config/omniwm/settings.luau back here.
     #
-    # `rm -f` before `install`: install follows an existing symlink and would
-    # otherwise try to write through the old store symlink, which is read-only.
-    home.activation.omniwmSettings = lib.hm.dag.entryAfter ["writeBoundary"] ''
-      run mkdir -p ${lib.escapeShellArg "${config.home.homeDirectory}/.config/omniwm"}
-      run rm -f ${lib.escapeShellArg "${config.home.homeDirectory}/.config/omniwm/settings.toml"}
-      run install -m 0644 ${./settings.toml} ${lib.escapeShellArg "${config.home.homeDirectory}/.config/omniwm/settings.toml"}
-    '';
+    # Written to a temp file then renamed over the target: the swap is atomic,
+    # so OmniWM never sees the file missing (it then asks to restore it), and
+    # `mv` replaces a leftover symlink instead of writing through it.
+    home.activation.omniwmSettings = let
+      dir = "${config.home.homeDirectory}/.config/omniwm";
+    in
+      lib.hm.dag.entryAfter ["writeBoundary"] ''
+        run mkdir -p ${lib.escapeShellArg dir}
+        run install -m 0644 ${./settings.luau} ${lib.escapeShellArg "${dir}/.settings.luau.hm-tmp"}
+        run mv -f ${lib.escapeShellArg "${dir}/.settings.luau.hm-tmp"} ${lib.escapeShellArg "${dir}/settings.luau"}
+      '';
 
     # OmniWM ships no built-in "start at login" (no SMAppService in the binary), so
     # start it — and any `autostart` apps — from home-manager LaunchAgents instead
@@ -111,7 +117,7 @@ in {
         };
       }
       # Autostart apps. One `open -a <App>` agent each; placement on a workspace
-      # comes from the app's settings.toml appRule, not from here.
+      # comes from the app's settings.luau appRule, not from here.
       (lib.listToAttrs (map (app: {
           name = "omniwm-open-${lib.toLower (lib.replaceStrings [" "] ["-"] app)}";
           value = {
